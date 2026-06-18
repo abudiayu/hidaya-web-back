@@ -1,68 +1,52 @@
-const pool = require('../db/connection');
+const supabase = require('../db/supabase');
 
-// GET /api/attendance?type=teacher&date=2026-06-16
 const getAttendance = async (req, res) => {
-  const { type, date, entity_id } = req.query;
   try {
-    let query = 'SELECT * FROM attendance WHERE 1=1';
-    const params = [];
-    if (type)      { query += ' AND entity_type = ?'; params.push(type); }
-    if (date)      { query += ' AND date = ?';        params.push(date); }
-    if (entity_id) { query += ' AND entity_id = ?';   params.push(entity_id); }
-    query += ' ORDER BY date DESC';
-
-    const [rows] = await pool.query(query, params);
-    return res.status(200).json({ success: true, data: rows });
-  } catch (err) {
-    console.error('GetAttendance:', err);
-    return res.status(500).json({ success: false, message: 'Server error.' });
-  }
+    let query = supabase.from('attendance').select('*');
+    if (req.query.type)      query = query.eq('entity_type', req.query.type);
+    if (req.query.date)      query = query.eq('date', req.query.date);
+    if (req.query.entity_id) query = query.eq('entity_id', req.query.entity_id);
+    const { data, error } = await query.order('date', { ascending: false });
+    if (error) throw error;
+    return res.status(200).json({ success: true, data });
+  } catch (err) { return res.status(500).json({ success: false, message: 'Server error.' }); }
 };
 
-// POST /api/attendance  — submit attendance (upsert)
 const saveAttendance = async (req, res) => {
   const { records } = req.body;
-  // records = [{ entity_type, entity_id, date, status }]
-  if (!Array.isArray(records) || !records.length) {
+  if (!Array.isArray(records) || !records.length)
     return res.status(400).json({ success: false, message: 'records array is required.' });
-  }
   try {
     for (const r of records) {
-      await pool.query(
-        `INSERT INTO attendance (entity_type, entity_id, date, status, confirmed_by, confirmed_at)
-         VALUES (?,?,?,?,?,NOW())
-         ON DUPLICATE KEY UPDATE
-           status       = VALUES(status),
-           confirmed_by = VALUES(confirmed_by),
-           confirmed_at = NOW()`,
-        [r.entity_type, r.entity_id, r.date, r.status || 'Present', req.user.id]
-      );
+      // Upsert: delete existing then insert
+      await supabase.from('attendance')
+        .delete().eq('entity_type', r.entity_type).eq('entity_id', r.entity_id).eq('date', r.date);
+      await supabase.from('attendance').insert({
+        entity_type: r.entity_type, entity_id: r.entity_id, date: r.date,
+        status: r.status || 'Present', confirmed_by: req.user.id, confirmed_at: new Date().toISOString()
+      });
     }
     return res.status(200).json({ success: true, data: { message: `${records.length} records saved.` } });
-  } catch (err) {
-    console.error('SaveAttendance:', err);
-    return res.status(500).json({ success: false, message: 'Server error.' });
-  }
+  } catch (err) { return res.status(500).json({ success: false, message: 'Server error.' }); }
 };
 
-// GET /api/attendance/stats  — summary per entity type
 const getAttendanceStats = async (req, res) => {
   try {
-    const [rows] = await pool.query(
-      `SELECT entity_type,
-        COUNT(*) AS total,
-        SUM(status = 'Present') AS present,
-        SUM(status = 'Absent')  AS absent,
-        SUM(status = 'Late')    AS late,
-        ROUND(SUM(status = 'Present') / COUNT(*) * 100, 1) AS pct
-       FROM attendance
-       GROUP BY entity_type`
-    );
-    return res.status(200).json({ success: true, data: rows });
-  } catch (err) {
-    console.error('GetAttendanceStats:', err);
-    return res.status(500).json({ success: false, message: 'Server error.' });
-  }
+    const { data, error } = await supabase.from('attendance').select('entity_type, status');
+    if (error) throw error;
+    const grouped = {};
+    for (const row of data) {
+      if (!grouped[row.entity_type]) grouped[row.entity_type] = { total:0, present:0, absent:0, late:0 };
+      grouped[row.entity_type].total++;
+      if (row.status === 'Present') grouped[row.entity_type].present++;
+      if (row.status === 'Absent')  grouped[row.entity_type].absent++;
+      if (row.status === 'Late')    grouped[row.entity_type].late++;
+    }
+    const result = Object.entries(grouped).map(([entity_type, s]) => ({
+      entity_type, ...s, pct: s.total > 0 ? +(s.present / s.total * 100).toFixed(1) : 0
+    }));
+    return res.status(200).json({ success: true, data: result });
+  } catch (err) { return res.status(500).json({ success: false, message: 'Server error.' }); }
 };
 
 module.exports = { getAttendance, saveAttendance, getAttendanceStats };

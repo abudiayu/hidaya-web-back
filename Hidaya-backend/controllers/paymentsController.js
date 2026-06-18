@@ -1,87 +1,52 @@
-const pool = require('../db/connection');
+const supabase = require('../db/supabase');
 
-// GET /api/payments
 const getAllPayments = async (req, res) => {
   try {
-    const [rows] = await pool.query(
-      `SELECT p.*, s.full_name, s.full_name_am, s.grade, s.phone, s.age, s.student_code
-       FROM payments p
-       JOIN students s ON s.id = p.student_id
-       ORDER BY p.created_at DESC`
-    );
-    return res.status(200).json({ success: true, data: rows });
-  } catch (err) {
-    console.error('GetAllPayments:', err);
-    return res.status(500).json({ success: false, message: 'Server error.' });
-  }
+    const { data, error } = await supabase
+      .from('payments').select('*, students(full_name, full_name_am, grade, phone, age, student_code)')
+      .order('created_at', { ascending: false });
+    if (error) throw error;
+    // Flatten join
+    const flat = data.map(p => ({ ...p, ...p.students, students: undefined }));
+    return res.status(200).json({ success: true, data: flat });
+  } catch (err) { console.error('GetAllPayments:', err); return res.status(500).json({ success: false, message: 'Server error.' }); }
 };
 
-// POST /api/payments  — create payment record for a student
 const createPayment = async (req, res) => {
   const { student_id, amount, is_paid, paid_date, term } = req.body;
-  if (!student_id || !amount) {
-    return res.status(400).json({ success: false, message: 'student_id and amount are required.' });
-  }
+  if (!student_id || !amount) return res.status(400).json({ success: false, message: 'student_id and amount are required.' });
   try {
-    const [result] = await pool.query(
-      `INSERT INTO payments (student_id, amount, is_paid, paid_date, term, recorded_by)
-       VALUES (?, ?, ?, ?, ?, ?)`,
-      [student_id, amount, is_paid ? 1 : 0, paid_date || null, term || null, req.user.id]
-    );
-    const [newP] = await pool.query(
-      `SELECT p.*, s.full_name, s.grade, s.student_code
-       FROM payments p JOIN students s ON s.id = p.student_id
-       WHERE p.id = ?`,
-      [result.insertId]
-    );
-    return res.status(201).json({ success: true, data: newP[0] });
-  } catch (err) {
-    console.error('CreatePayment:', err);
-    return res.status(500).json({ success: false, message: 'Server error.' });
-  }
+    const { data, error } = await supabase.from('payments')
+      .insert({ student_id, amount, is_paid: !!is_paid, paid_date: paid_date||null, term: term||null, recorded_by: req.user.id })
+      .select('*, students(full_name, grade, student_code)').single();
+    if (error) throw error;
+    return res.status(201).json({ success: true, data: { ...data, ...data.students, students: undefined } });
+  } catch (err) { console.error('CreatePayment:', err); return res.status(500).json({ success: false, message: 'Server error.' }); }
 };
 
-// PUT /api/payments/:id/toggle  — toggle paid/unpaid
 const togglePayment = async (req, res) => {
   try {
-    const [rows] = await pool.query('SELECT * FROM payments WHERE id = ?', [req.params.id]);
-    if (!rows.length) return res.status(404).json({ success: false, message: 'Payment not found.' });
-
-    const newPaid = !rows[0].is_paid;
-    const paidDate = newPaid ? new Date().toISOString().split('T')[0] : null;
-
-    await pool.query(
-      'UPDATE payments SET is_paid = ?, paid_date = ?, recorded_by = ? WHERE id = ?',
-      [newPaid ? 1 : 0, paidDate, req.user.id, req.params.id]
-    );
-    const [updated] = await pool.query(
-      `SELECT p.*, s.full_name, s.grade, s.student_code
-       FROM payments p JOIN students s ON s.id = p.student_id WHERE p.id = ?`,
-      [req.params.id]
-    );
-    return res.status(200).json({ success: true, data: updated[0] });
-  } catch (err) {
-    console.error('TogglePayment:', err);
-    return res.status(500).json({ success: false, message: 'Server error.' });
-  }
+    const { data: existing } = await supabase.from('payments').select('is_paid').eq('id', req.params.id).single();
+    if (!existing) return res.status(404).json({ success: false, message: 'Payment not found.' });
+    const newPaid = !existing.is_paid;
+    const { data, error } = await supabase.from('payments')
+      .update({ is_paid: newPaid, paid_date: newPaid ? new Date().toISOString().split('T')[0] : null, recorded_by: req.user.id })
+      .eq('id', req.params.id).select('*, students(full_name, grade, student_code)').single();
+    if (error) throw error;
+    return res.status(200).json({ success: true, data: { ...data, ...data.students, students: undefined } });
+  } catch (err) { console.error('TogglePayment:', err); return res.status(500).json({ success: false, message: 'Server error.' }); }
 };
 
-// GET /api/payments/stats
 const getPaymentStats = async (req, res) => {
   try {
-    const [rows] = await pool.query(
-      `SELECT
-        COUNT(*) AS total,
-        SUM(is_paid = 1) AS paid,
-        SUM(is_paid = 0) AS not_paid,
-        SUM(CASE WHEN is_paid = 1 THEN amount ELSE 0 END) AS collected
-       FROM payments`
-    );
-    return res.status(200).json({ success: true, data: rows[0] });
-  } catch (err) {
-    console.error('GetPaymentStats:', err);
-    return res.status(500).json({ success: false, message: 'Server error.' });
-  }
+    const { data, error } = await supabase.from('payments').select('is_paid, amount');
+    if (error) throw error;
+    const total     = data.length;
+    const paid      = data.filter(p => p.is_paid).length;
+    const not_paid  = total - paid;
+    const collected = data.filter(p => p.is_paid).reduce((s, p) => s + Number(p.amount), 0);
+    return res.status(200).json({ success: true, data: { total, paid, not_paid, collected } });
+  } catch (err) { return res.status(500).json({ success: false, message: 'Server error.' }); }
 };
 
 module.exports = { getAllPayments, createPayment, togglePayment, getPaymentStats };

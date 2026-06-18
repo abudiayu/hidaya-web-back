@@ -1,20 +1,14 @@
-const pool = require('../db/connection');
+const supabase = require('../db/supabase');
 
-// GET /api/teachers
 const getAllTeachers = async (req, res) => {
   try {
-    const [teachers] = await pool.query(
-      `SELECT t.*,
-        GROUP_CONCAT(tc.class_name ORDER BY tc.class_name SEPARATOR ',') AS classes_raw
-       FROM teachers t
-       LEFT JOIN teacher_classes tc ON tc.teacher_id = t.id
-       GROUP BY t.id
-       ORDER BY t.full_name`
-    );
-    const result = teachers.map(t => ({
+    const { data, error } = await supabase
+      .from('teachers').select('*, teacher_classes(class_name)').order('full_name');
+    if (error) throw error;
+    const result = data.map(t => ({
       ...t,
-      classes: t.classes_raw ? t.classes_raw.split(',') : [],
-      classes_raw: undefined,
+      classes: t.teacher_classes?.map(c => c.class_name) || [],
+      teacher_classes: undefined,
     }));
     return res.status(200).json({ success: true, data: result });
   } catch (err) {
@@ -23,157 +17,84 @@ const getAllTeachers = async (req, res) => {
   }
 };
 
-// GET /api/teachers/:id
 const getTeacherById = async (req, res) => {
   try {
-    const [rows] = await pool.query(
-      `SELECT t.*,
-        GROUP_CONCAT(tc.class_name ORDER BY tc.class_name SEPARATOR ',') AS classes_raw
-       FROM teachers t
-       LEFT JOIN teacher_classes tc ON tc.teacher_id = t.id
-       WHERE t.id = ?
-       GROUP BY t.id`,
-      [req.params.id]
-    );
-    if (!rows.length) return res.status(404).json({ success: false, message: 'Teacher not found.' });
+    const { data, error } = await supabase
+      .from('teachers').select('*, teacher_classes(class_name)').eq('id', req.params.id).single();
+    if (error) return res.status(404).json({ success: false, message: 'Teacher not found.' });
 
-    const teacher = {
-      ...rows[0],
-      classes: rows[0].classes_raw ? rows[0].classes_raw.split(',') : [],
-      classes_raw: undefined,
-    };
+    const teacher = { ...data, classes: data.teacher_classes?.map(c => c.class_name) || [], teacher_classes: undefined };
 
-    // Attendance stats
-    const [attRows] = await pool.query(
-      `SELECT 
-        COUNT(*) AS total_days,
-        SUM(status = 'Present') AS present_days
-       FROM attendance
-       WHERE entity_type = 'teacher' AND entity_id = ?`,
-      [req.params.id]
-    );
-    const att = attRows[0];
-    teacher.attendance_pct = att.total_days > 0
-      ? Math.round((att.present_days / att.total_days) * 100) + '%'
-      : '0%';
+    // Attendance %
+    const { data: att } = await supabase.from('attendance').select('status').eq('entity_type','teacher').eq('entity_id', req.params.id);
+    if (att?.length) {
+      const present = att.filter(a => a.status === 'Present').length;
+      teacher.attendance_pct = Math.round((present / att.length) * 100) + '%';
+    } else { teacher.attendance_pct = '0%'; }
 
-    // Tasks stats
-    const [taskRows] = await pool.query(
-      `SELECT 
-        COUNT(*) AS total_tasks,
-        SUM(status = 'completed') AS done_tasks
-       FROM tasks
-       WHERE assignee_type = 'teacher' AND assignee_id = ?`,
-      [req.params.id]
-    );
-    const tsk = taskRows[0];
-    teacher.tasks_completed_pct = tsk.total_tasks > 0
-      ? Math.round((tsk.done_tasks / tsk.total_tasks) * 100) + '%'
-      : '0%';
+    // Tasks %
+    const { data: tsks } = await supabase.from('tasks').select('status').eq('assignee_type','teacher').eq('assignee_id', req.params.id);
+    if (tsks?.length) {
+      const done = tsks.filter(t => t.status === 'completed').length;
+      teacher.tasks_completed_pct = Math.round((done / tsks.length) * 100) + '%';
+    } else { teacher.tasks_completed_pct = '0%'; }
 
     return res.status(200).json({ success: true, data: teacher });
   } catch (err) {
-    console.error('GetTeacherById:', err);
     return res.status(500).json({ success: false, message: 'Server error.' });
   }
 };
 
-// POST /api/teachers
 const createTeacher = async (req, res) => {
-  const { teacher_code, full_name, subject, department, branch, age, gender,
-          phone, email, experience, rating, status, avatar_url, current_topic, classes } = req.body;
-
-  if (!teacher_code || !full_name || !subject) {
+  const { teacher_code, full_name, subject, department, branch, age, gender, phone, email, experience, rating, status, avatar_url, current_topic, classes } = req.body;
+  if (!teacher_code || !full_name || !subject)
     return res.status(400).json({ success: false, message: 'teacher_code, full_name, subject required.' });
-  }
   try {
-    const [exists] = await pool.query('SELECT id FROM teachers WHERE teacher_code = ?', [teacher_code]);
-    if (exists.length) return res.status(409).json({ success: false, message: 'Teacher code already exists.' });
+    const { data: dup } = await supabase.from('teachers').select('id').eq('teacher_code', teacher_code).limit(1);
+    if (dup?.length) return res.status(409).json({ success: false, message: 'Teacher code already exists.' });
 
-    const [result] = await pool.query(
-      `INSERT INTO teachers
-        (teacher_code,full_name,subject,department,branch,age,gender,phone,email,experience,rating,status,avatar_url,current_topic)
-       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-      [teacher_code, full_name, subject, department||null, branch||'Main Campus',
-       age||null, gender||null, phone||null, email||null, experience||null,
-       rating||0, status||'Active', avatar_url||null, current_topic||null]
-    );
-    const teacherId = result.insertId;
+    const { data: t, error } = await supabase.from('teachers')
+      .insert({ teacher_code, full_name, subject, department:department||null, branch:branch||'Main Campus', age:age||null, gender:gender||null, phone:phone||null, email:email||null, experience:experience||null, rating:rating||0, status:status||'Active', avatar_url:avatar_url||null, current_topic:current_topic||null })
+      .select().single();
+    if (error) throw error;
 
     if (Array.isArray(classes) && classes.length) {
-      const classValues = classes.map(c => [teacherId, c]);
-      await pool.query('INSERT INTO teacher_classes (teacher_id, class_name) VALUES ?', [classValues]);
+      await supabase.from('teacher_classes').insert(classes.map(c => ({ teacher_id: t.id, class_name: c })));
     }
-
-    const [newTeacher] = await pool.query('SELECT * FROM teachers WHERE id = ?', [teacherId]);
-    return res.status(201).json({ success: true, data: newTeacher[0] });
+    return res.status(201).json({ success: true, data: t });
   } catch (err) {
     console.error('CreateTeacher:', err);
     return res.status(500).json({ success: false, message: 'Server error.' });
   }
 };
 
-// PUT /api/teachers/:id
 const updateTeacher = async (req, res) => {
-  const { full_name, subject, department, branch, age, gender, phone, email,
-          experience, rating, status, avatar_url, current_topic, classes } = req.body;
+  const { full_name, subject, department, branch, age, gender, phone, email, experience, rating, status, avatar_url, current_topic, classes } = req.body;
   try {
-    const [exists] = await pool.query('SELECT id FROM teachers WHERE id = ?', [req.params.id]);
-    if (!exists.length) return res.status(404).json({ success: false, message: 'Teacher not found.' });
+    const updates = {};
+    ['full_name','subject','department','branch','age','gender','phone','email','experience','rating','status','avatar_url','current_topic']
+      .forEach(k => { if (req.body[k] !== undefined) updates[k] = req.body[k]; });
 
-    await pool.query(
-      `UPDATE teachers SET
-        full_name     = COALESCE(?, full_name),
-        subject       = COALESCE(?, subject),
-        department    = COALESCE(?, department),
-        branch        = COALESCE(?, branch),
-        age           = COALESCE(?, age),
-        gender        = COALESCE(?, gender),
-        phone         = COALESCE(?, phone),
-        email         = COALESCE(?, email),
-        experience    = COALESCE(?, experience),
-        rating        = COALESCE(?, rating),
-        status        = COALESCE(?, status),
-        avatar_url    = COALESCE(?, avatar_url),
-        current_topic = COALESCE(?, current_topic)
-       WHERE id = ?`,
-      [full_name||null, subject||null, department||null, branch||null,
-       age||null, gender||null, phone||null, email||null, experience||null,
-       rating||null, status||null, avatar_url||null, current_topic||null, req.params.id]
-    );
+    const { data, error } = await supabase.from('teachers').update(updates).eq('id', req.params.id)
+      .select('*, teacher_classes(class_name)').single();
+    if (error) return res.status(404).json({ success: false, message: 'Teacher not found.' });
 
     if (Array.isArray(classes)) {
-      await pool.query('DELETE FROM teacher_classes WHERE teacher_id = ?', [req.params.id]);
-      if (classes.length) {
-        const classValues = classes.map(c => [req.params.id, c]);
-        await pool.query('INSERT INTO teacher_classes (teacher_id, class_name) VALUES ?', [classValues]);
-      }
+      await supabase.from('teacher_classes').delete().eq('teacher_id', req.params.id);
+      if (classes.length) await supabase.from('teacher_classes').insert(classes.map(c => ({ teacher_id: req.params.id, class_name: c })));
     }
-
-    const [updated] = await pool.query(
-      `SELECT t.*, GROUP_CONCAT(tc.class_name SEPARATOR ',') AS classes_raw
-       FROM teachers t LEFT JOIN teacher_classes tc ON tc.teacher_id = t.id
-       WHERE t.id = ? GROUP BY t.id`,
-      [req.params.id]
-    );
-    const teacher = { ...updated[0], classes: updated[0].classes_raw ? updated[0].classes_raw.split(',') : [] };
-    delete teacher.classes_raw;
-    return res.status(200).json({ success: true, data: teacher });
+    return res.status(200).json({ success: true, data: { ...data, classes: data.teacher_classes?.map(c => c.class_name)||[], teacher_classes:undefined } });
   } catch (err) {
-    console.error('UpdateTeacher:', err);
     return res.status(500).json({ success: false, message: 'Server error.' });
   }
 };
 
-// DELETE /api/teachers/:id
 const deleteTeacher = async (req, res) => {
   try {
-    const [exists] = await pool.query('SELECT id FROM teachers WHERE id = ?', [req.params.id]);
-    if (!exists.length) return res.status(404).json({ success: false, message: 'Teacher not found.' });
-    await pool.query('DELETE FROM teachers WHERE id = ?', [req.params.id]);
+    const { error } = await supabase.from('teachers').delete().eq('id', req.params.id);
+    if (error) throw error;
     return res.status(200).json({ success: true, data: { message: 'Teacher deleted.' } });
   } catch (err) {
-    console.error('DeleteTeacher:', err);
     return res.status(500).json({ success: false, message: 'Server error.' });
   }
 };
