@@ -1,109 +1,170 @@
-# Hidaya SMS — Supabase Edition
+# Hidaya SMS — Deployment Guide
 
 ```
 Hidaya/
-├── Hidaya-backend/     ← Node.js + Express + Supabase REST API  (port 5000)
-└── Hidaya-front/       ← React + Vite frontend                  (port 5173)
+├── Hidaya-backend/   → Deploy to Render     (Node.js + Supabase)
+└── Hidaya-front/     → Deploy to Vercel     (React + Vite)
 ```
 
 ---
 
-## ✅ Database: Supabase PostgreSQL (no MAMP required)
+## 🚀 PART 1 — Deploy Backend to Render
 
-| | Old | New |
-|---|---|---|
-| Database | MySQL (MAMP) | PostgreSQL (Supabase) |
-| Connection | mysql2 pool | @supabase/supabase-js |
-| Hosting | Local MAMP | Supabase cloud |
+### 1. Push to GitHub first
 
----
-
-## 🗄️ Step 1 — Set up Supabase Database
-
-1. Go to **https://supabase.com/dashboard** → open your project
-2. Click **SQL Editor** → paste the contents of `Hidaya-backend/db/supabase-schema.sql`
-3. Click **Run** — this creates all 14 tables + seed data (subjects + settings)
-
----
-
-## 🔑 Step 2 — Add your Supabase Service Key
-
-Edit `Hidaya-backend/.env` and replace `PASTE_YOUR_NEW_SECRET_KEY_HERE` with your actual Supabase **service_role** secret key:
-
-```
-SUPABASE_URL=https://ftavptqbfqybnesaagxy.supabase.co
-SUPABASE_SERVICE_KEY=your_service_role_secret_key_here
-JWT_SECRET=hidaya_secret_2024
-PORT=5000
-```
-
-You can find your service key at:
-**Supabase Dashboard → Settings → API → service_role secret**
-
----
-
-## 🌱 Step 3 — Seed Demo Data
-
+Make sure `Hidaya/` is a Git repo pushed to GitHub.  
+If not, run in `Hidaya/`:
 ```bash
-cd Hidaya-backend
-npm run seed
+git init
+git add .
+git commit -m "Initial Hidaya project"
+# Create a repo on github.com then:
+git remote add origin https://github.com/YOUR_USERNAME/hidaya.git
+git push -u origin main
 ```
 
-This creates all users with correct bcrypt passwords, teachers, students, payments, timetable, etc.
+### 2. Create Render service
+
+1. Go to **https://render.com** → Sign up / Log in
+2. Click **New** → **Web Service**
+3. Connect your GitHub repo
+4. Set these settings:
+
+| Setting | Value |
+|---|---|
+| Name | `hidaya-backend` |
+| Root Directory | `Hidaya-backend` |
+| Runtime | `Node` |
+| Build Command | `npm install` |
+| Start Command | `npm start` |
+| Plan | Free |
+
+### 3. Add Environment Variables on Render
+
+Go to your service → **Environment** tab → Add:
+
+| Key | Value |
+|---|---|
+| `SUPABASE_URL` | `https://ftavptqbfqybnesaagxy.supabase.co` |
+| `SUPABASE_SERVICE_KEY` | your `service_role` secret key |
+| `JWT_SECRET` | `hidaya_secret_2024` |
+| `PORT` | `10000` |
+| `FRONTEND_URL` | *(add after Vercel deploy — your Vercel URL)* |
+
+### 4. Deploy
+
+Click **Deploy** → wait ~2 min → your backend will be live at:
+```
+https://hidaya-backend.onrender.com
+```
+
+Test it:
+```
+https://hidaya-backend.onrender.com/api/health
+```
+Should return: `{"success":true,"data":{"message":"Hidaya API running ✅"}}`
 
 ---
 
-## 🚀 Step 4 — Start the Backend
+## 🌐 PART 2 — Deploy Frontend to Vercel
 
-```bash
-cd Hidaya-backend
-npm run dev
+### 1. Update `.env.production`
+
+Edit `Hidaya-front/.env.production` — replace the URL with your actual Render URL:
+```env
+VITE_API_BASE=https://hidaya-backend.onrender.com/api
+VITE_SUPABASE_URL=https://ftavptqbfqybnesaagxy.supabase.co
+VITE_SUPABASE_ANON_KEY=sb_publishable_ExfluSzg-FmMZIQm6phXPQ_C4IRtU84
 ```
 
-Server runs at **http://localhost:5000**
+Commit and push this change.
+
+### 2. Deploy to Vercel
+
+1. Go to **https://vercel.com** → Sign up / Log in
+2. Click **Add New** → **Project**
+3. Import your GitHub repo
+4. Set:
+
+| Setting | Value |
+|---|---|
+| Framework Preset | `Vite` |
+| Root Directory | `Hidaya-front` |
+| Build Command | `npm run build` |
+| Output Directory | `dist` |
+
+### 3. Add Environment Variables on Vercel
+
+Go to **Settings** → **Environment Variables** → Add:
+
+| Key | Value |
+|---|---|
+| `VITE_API_BASE` | `https://hidaya-backend.onrender.com/api` |
+| `VITE_SUPABASE_URL` | `https://ftavptqbfqybnesaagxy.supabase.co` |
+| `VITE_SUPABASE_ANON_KEY` | `sb_publishable_ExfluSzg-FmMZIQm6phXPQ_C4IRtU84` |
+
+### 4. Deploy
+
+Click **Deploy** → your frontend will be live at:
+```
+https://hidaya-front.vercel.app   (or a custom name you choose)
+```
 
 ---
 
-## 🌐 Step 5 — Start the Frontend
+## 🔗 PART 3 — Connect Frontend ↔ Backend
 
-```bash
-cd Hidaya-front
-npm run dev
+After both are deployed:
+
+1. Copy your Vercel URL (e.g. `https://hidaya-front.vercel.app`)
+2. Go to **Render** → your backend service → **Environment**
+3. Add / update: `FRONTEND_URL` = `https://hidaya-front.vercel.app`
+4. Click **Save Changes** → Render will redeploy automatically
+
+The backend CORS config allows all `*.vercel.app` domains automatically.
+
+---
+
+## ✅ Final Architecture
+
+```
+User Browser
+    │
+    ▼
+Vercel (Frontend)
+https://hidaya-front.vercel.app
+    │  HTTPS API calls to VITE_API_BASE
+    ▼
+Render (Backend)
+https://hidaya-backend.onrender.com/api
+    │  Supabase JS SDK
+    ▼
+Supabase PostgreSQL
+https://ftavptqbfqybnesaagxy.supabase.co
 ```
 
-Frontend runs at **http://localhost:5173**
+---
+
+## ⚠️ Important Notes
+
+- **Render free tier sleeps after 15 min of inactivity** — first request after sleep takes ~30 sec.  
+  Upgrade to Starter ($7/mo) for always-on.
+
+- **Never commit `.env`** — it contains your secret key. It's already in `.gitignore`.
+
+- **Re-seed after first deploy** (if you haven't run it locally against Supabase):
+  ```bash
+  cd Hidaya-backend
+  npm run seed
+  ```
 
 ---
 
 ## 🔑 Login Credentials
 
-| Role | Login ID | Password |
+| Role | ID | Password |
 |---|---|---|
 | Owner | `owner01` | `owner123` |
 | Manager | `mgr01` | `manager123` |
-| Teacher | `t01` – `t04` | `pass01` – `pass04` |
-| Assistant | `a01` – `a02` | `pass01` – `pass02` |
-
----
-
-## 📡 API Endpoints (unchanged)
-
-All routes remain the same — `/api/auth`, `/api/students`, `/api/teachers`, etc.
-The backend handles all business logic and talks to Supabase using the service key.
-The frontend talks only to the Express backend (via Vite proxy `/api` → `localhost:5000`).
-
----
-
-## 🏗️ Architecture
-
-```
-Frontend (React :5173)
-  └── /api/* ──proxy──▶ Backend (Express :5000)
-                              └── Supabase PostgreSQL (cloud)
-```
-
----
-
-## 🛑 No MAMP needed
-
-MAMP, MySQL, and `mysql2` have been completely removed. The project runs entirely on Supabase cloud PostgreSQL.
+| Teacher | `t01`–`t04` | `pass01`–`pass04` |
+| Assistant | `a01`–`a02` | `pass01`–`pass02` |
